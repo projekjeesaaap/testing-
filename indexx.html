@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SENTINEL // OSINT Operations Center</title>
+
+<!-- ============================================================
+     SENTINEL — Client-side OSINT & News-Gathering Dashboard
+     Single-file build: HTML + Tailwind (CDN) + Lucide (CDN) + Vanilla JS
+     Data engine: Google News RSS via public CORS proxies,
+     with a high-fidelity simulation fallback (works offline).
+     ============================================================ -->
+
+<script src="https://cdn.tailwindcss.com"></script>
+<!-- NOTE: the "cdn.tailwindcss.com should not be used in production" console
+     message is an informational warning only — acceptable for a local,
+     single-file tool. Icons are embedded inline below (no icon CDN needed). -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+<script>
+  // ---- Tailwind theme extension (neon risk accents on slate/zinc) ----
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        fontFamily: {
+          display: ['"Space Grotesk"', 'system-ui', 'sans-serif'],
+          mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+        },
+        colors: {
+          risk: {
+            low: '#22e07a',      // neon green
+            medium: '#ffd23f',   // neon yellow
+            high: '#ff8a2a',     // neon orange
+            critical: '#ff3b5c', // neon red
+          },
+          accent: '#38e5ff',      // cyan ops accent
+          panel: '#0d1220',
+          panel2: '#121a2e',
+        },
+      },
+    },
+  };
+</script>
+
+<style>
+  :root { color-scheme: dark; }
+  body { background: #070a14; }
+
+  /* Scanline signature: subtle CRT texture over the whole ops center */
+  .scanlines::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 60;
+    background: repeating-linear-gradient(to bottom, rgba(255,255,255,0.015) 0px, rgba(255,255,255,0.015) 1px, transparent 1px, transparent 3px);
+  }
+
+  /* Panel chrome */
+  .panel { background: linear-gradient(180deg, #0e1424 0%, #0b101d 100%); border: 1px solid #1e293b; border-radius: 0.6rem; }
+  .panel-hd { border-bottom: 1px solid #1e293b; }
+
+  /* Neon status dot */
+  .pulse-dot { box-shadow: 0 0 8px currentColor; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  /* Ticker */
+  .ticker-track { display: inline-block; white-space: nowrap; animation: ticker 45s linear infinite; }
+  @keyframes ticker { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+
+  /* Tabs */
+  .tab-btn { border-bottom: 2px solid transparent; }
+  .tab-btn.active { border-bottom-color: #38e5ff; color: #e2f7ff; text-shadow: 0 0 12px rgba(56,229,255,.45); }
+
+  /* Risk badges */
+  .badge { font-family: "IBM Plex Mono", monospace; font-size: 10px; letter-spacing: .08em; padding: 2px 7px; border-radius: 3px; border: 1px solid; text-transform: uppercase; }
+  .b-low      { color:#22e07a; border-color:#22e07a55; background:#22e07a12; }
+  .b-medium   { color:#ffd23f; border-color:#ffd23f55; background:#ffd23f12; }
+  .b-high     { color:#ff8a2a; border-color:#ff8a2a55; background:#ff8a2a12; }
+  .b-critical { color:#ff3b5c; border-color:#ff3b5c66; background:#ff3b5c14; box-shadow: 0 0 10px #ff3b5c22; }
+  .b-neutral  { color:#94a3b8; border-color:#33415588; background:#1e293b55; }
+  .b-cyan     { color:#38e5ff; border-color:#38e5ff55; background:#38e5ff10; }
+
+  /* Scrollbars */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #0b101d; }
+  ::-webkit-scrollbar-thumb { background: #263349; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #33455f; }
+
+  /* Report pre */
+  .report-pre { font-family: "IBM Plex Mono", monospace; font-size: 12px; line-height: 1.65; color: #c7d4e8; }
+
+  /* Inputs */
+  .field { background:#0b101d; border:1px solid #263349; border-radius: 6px; color:#e2e8f0; font-size: 13px; padding: 8px 10px; width: 100%; outline: none; transition: border-color .15s; }
+  .field:focus { border-color:#38e5ff; box-shadow: 0 0 0 1px #38e5ff44; }
+  label.lbl { font-family:"IBM Plex Mono",monospace; font-size:10px; letter-spacing:.12em; color:#7d8db0; text-transform:uppercase; display:block; margin-bottom:5px; }
+
+  /* Toast */
+  #toast { transition: opacity .25s, transform .25s; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ticker-track, .pulse-dot { animation: none; }
+  }
+</style>
+</head>
+
+<body class="scanlines font-display text-slate-200 min-h-screen">
+
+<!-- ================= HEADER ================= -->
+<header class="border-b border-slate-800 bg-[#090d18]/95 backdrop-blur sticky top-0 z-50">
+  <div class="flex items-center gap-4 px-4 py-2.5">
+    <div class="flex items-center gap-2.5">
+      <div class="w-8 h-8 rounded border border-cyan-400/40 bg-cyan-400/10 flex items-center justify-center">
+        <i data-lucide="radar" class="w-4.5 h-4.5 text-accent" style="width:18px;height:18px"></i>
+      </div>
+      <div>
+        <div class="font-bold tracking-widest text-sm text-slate-100">SENTINEL <span class="text-accent">OSINT</span></div>
+        <div class="font-mono text-[10px] text-slate-500 tracking-wider">OPEN-SOURCE INTELLIGENCE OPERATIONS CENTER</div>
+      </div>
+    </div>
+
+    <div class="flex-1"></div>
+
+    <!-- Data mode + THREATCON + clock -->
+    <div id="dataModeBadge" class="badge b-neutral hidden sm:inline-block">MODE: STANDBY</div>
+    <div class="hidden md:flex items-center gap-2 font-mono text-[11px] text-slate-400 border border-slate-800 rounded px-2.5 py-1.5">
+      <span class="pulse-dot inline-block w-2 h-2 rounded-full" id="threatDot" style="color:#22e07a;background:#22e07a"></span>
+      THREATCON <span id="threatconLevel" class="text-slate-100 font-semibold">—</span>
+    </div>
+    <div class="font-mono text-[11px] text-slate-400 border border-slate-800 rounded px-2.5 py-1.5" id="utcClock">—</div>
+  </div>
+
+  <!-- Breaking ticker -->
+  <div class="border-t border-slate-800 bg-[#0b0f1c] overflow-hidden">
+    <div class="flex items-center">
+      <div class="px-3 py-1.5 font-mono text-[10px] tracking-widest text-risk-critical border-r border-slate-800 whitespace-nowrap flex items-center gap-1.5">
+        <i data-lucide="siren" style="width:12px;height:12px"></i> LIVE FEED
+      </div>
+      <div class="overflow-hidden flex-1">
+        <div class="ticker-track font-mono text-[11px] text-slate-400 py-1.5" id="ticker">&nbsp;Awaiting collection tasking…</div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="flex flex-col lg:flex-row min-h-[calc(100vh-84px)]">
+
+<!-- ================= SIDEBAR: COLLECTION PARAMETERS ================= -->
+<aside class="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800 bg-[#0a0e1a] p-4 space-y-4 lg:overflow-y-auto lg:max-h-[calc(100vh-84px)] lg:sticky lg:top-[84px]">
+  <div class="font-mono text-[10px] tracking-[.2em] text-slate-500 flex items-center gap-2">
+    <i data-lucide="sliders-horizontal" style="width:12px;height:12px"></i> COLLECTION PARAMETERS
+  </div>
+
+  <div>
+    <label class="lbl" for="inKeywords">Keywords / Query</label>
+    <input id="inKeywords" class="field" value="cybersecurity breach" placeholder="e.g. ransomware, South China Sea">
+  </div>
+
+  <div>
+    <label class="lbl" for="inThemes">Priority Themes</label>
+    <select id="inThemes" class="field">
+      <option value="all">All-source (balanced)</option>
+      <option value="cyber">Cyber Threat Intelligence</option>
+      <option value="political">Political / Geopolitical</option>
+      <option value="security">Security / Military</option>
+      <option value="economic">Economic / Markets</option>
+    </select>
+  </div>
+
+  <div class="grid grid-cols-2 gap-2.5">
+    <div>
+      <label class="lbl" for="inCountry">Region (gl)</label>
+      <select id="inCountry" class="field">
+        <option value="US">Global / US</option>
+        <option value="GB">United Kingdom</option>
+        <option value="SG">Singapore</option>
+        <option value="MY">Malaysia</option>
+        <option value="AU">Australia</option>
+        <option value="IN">India</option>
+        <option value="DE">Germany</option>
+        <option value="JP">Japan</option>
+      </select>
+    </div>
+    <div>
+      <label class="lbl" for="inLang">Language (hl)</label>
+      <select id="inLang" class="field">
+        <option value="en-US">English</option>
+        <option value="ms">Bahasa Melayu</option>
+        <option value="de">Deutsch</option>
+        <option value="ja">日本語</option>
+      </select>
+    </div>
+  </div>
+
+  <div>
+    <label class="lbl" for="inExclude">Excluded Terms <span class="normal-case text-slate-600">(comma-sep)</span></label>
+    <input id="inExclude" class="field" placeholder="e.g. sports, celebrity">
+  </div>
+
+  <div>
+    <label class="lbl" for="inRange">Time Range</label>
+    <select id="inRange" class="field">
+      <option value="24">Last 24 hours</option>
+      <option value="48">Last 48 hours</option>
+      <option value="72" selected>Last 72 hours</option>
+      <option value="168">Last 7 days</option>
+      <option value="0">All retrieved</option>
+    </select>
+  </div>
+
+  <button id="btnCollect" class="w-full flex items-center justify-center gap-2 rounded-md bg-cyan-400/15 border border-cyan-400/50 text-accent font-mono text-xs tracking-widest py-2.5 hover:bg-cyan-400/25 transition-colors">
+    <i data-lucide="satellite-dish" style="width:14px;height:14px"></i> INITIATE COLLECTION
+  </button>
+  <button id="btnSim" class="w-full flex items-center justify-center gap-2 rounded-md bg-slate-800/60 border border-slate-700 text-slate-300 font-mono text-[11px] tracking-widest py-2 hover:bg-slate-700/60 transition-colors">
+    <i data-lucide="flask-conical" style="width:13px;height:13px"></i> LOAD SIMULATION DATA
+  </button>
+
+  <div class="panel p-3 space-y-2">
+    <div class="font-mono text-[10px] tracking-widest text-slate-500">COLLECTION STATUS</div>
+    <div class="font-mono text-[11px] text-slate-400 space-y-1">
+      <div class="flex justify-between"><span>Articles</span><span id="stArticles" class="text-slate-100">0</span></div>
+      <div class="flex justify-between"><span>Sources</span><span id="stSources" class="text-slate-100">0</span></div>
+      <div class="flex justify-between"><span>Entities</span><span id="stEntities" class="text-slate-100">0</span></div>
+      <div class="flex justify-between"><span>Alerts</span><span id="stAlerts" class="text-risk-critical">0</span></div>
+      <div class="flex justify-between"><span>Last sync</span><span id="stSync" class="text-slate-100">—</span></div>
+    </div>
+  </div>
+
+  <div class="font-mono text-[9px] leading-relaxed text-slate-600 border-t border-slate-800 pt-3">
+    OSINT collected from public RSS endpoints. Heuristic analysis is machine-generated — verify before operational use.
+  </div>
+</aside>
+
+<!-- ================= MAIN ================= -->
+<main class="flex-1 min-w-0">
+
+  <!-- Tabs -->
+  <div class="flex items-center gap-1 px-4 pt-3 border-b border-slate-800 bg-[#0a0e1a] overflow-x-auto">
+    <button class="tab-btn active px-4 py-2.5 font-mono text-xs tracking-wider text-slate-400 hover:text-slate-200 whitespace-nowrap" data-tab="dash">📊 EXECUTIVE DASHBOARD</button>
+    <button class="tab-btn px-4 py-2.5 font-mono text-xs tracking-wider text-slate-400 hover:text-slate-200 whitespace-nowrap" data-tab="feed">📰 RAW HEADLINES</button>
+    <button class="tab-btn px-4 py-2.5 font-mono text-xs tracking-wider text-slate-400 hover:text-slate-200 whitespace-nowrap" data-tab="intel">🧠 INTELLIGENCE &amp; ANALYTICS</button>
+    <button class="tab-btn px-4 py-2.5 font-mono text-xs tracking-wider text-slate-400 hover:text-slate-200 whitespace-nowrap" data-tab="report">📋 RAW OSINT REPORT</button>
+    <div class="flex-1"></div>
+    <button id="btnGenReport" class="hidden sm:flex items-center gap-2 mb-1.5 rounded-md bg-risk-critical/15 border border-risk-critical/50 text-risk-critical font-mono text-[11px] tracking-widest px-3 py-2 hover:bg-risk-critical/25 transition-colors">
+      <i data-lucide="file-text" style="width:13px;height:13px"></i> GENERATE INTELLIGENCE REPORT
+    </button>
+  </div>
+
+  <!-- ===== TAB: EXECUTIVE DASHBOARD ===== -->
+  <section id="tab-dash" class="tab-pane p-4 space-y-4">
+    <!-- Status cards -->
+    <div class="grid grid-cols-2 xl:grid-cols-4 gap-3" id="statusCards"></div>
+
+    <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+      <!-- Risk matrix -->
+      <div class="panel xl:col-span-1">
+        <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+          <i data-lucide="grid-3x3" style="width:13px;height:13px"></i> RISK MATRIX
+        </div>
+        <div class="p-4" id="riskMatrix"></div>
+      </div>
+
+      <!-- Geographic hotspots -->
+      <div class="panel xl:col-span-1">
+        <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+          <i data-lucide="globe-2" style="width:13px;height:13px"></i> GEOGRAPHIC HOTSPOTS
+        </div>
+        <div class="p-4 space-y-2.5" id="geoHotspots"></div>
+      </div>
+
+      <!-- Alerts feed -->
+      <div class="panel xl:col-span-1">
+        <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+          <i data-lucide="bell-ring" style="width:13px;height:13px"></i> PRIORITY ALERTS
+        </div>
+        <div class="p-3 space-y-2 max-h-80 overflow-y-auto" id="alertsFeed"></div>
+      </div>
+    </div>
+
+    <!-- Narratives -->
+    <div class="panel">
+      <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+        <i data-lucide="waves" style="width:13px;height:13px"></i> NARRATIVE DETECTION
+      </div>
+      <div class="p-4 grid grid-cols-1 md:grid-cols-3 gap-3" id="narrativeCards"></div>
+    </div>
+  </section>
+
+  <!-- ===== TAB: RAW HEADLINES ===== -->
+  <section id="tab-feed" class="tab-pane hidden p-4">
+    <div class="panel">
+      <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center justify-between">
+        <span class="flex items-center gap-2"><i data-lucide="newspaper" style="width:13px;height:13px"></i> HEADLINES FEED</span>
+        <span id="feedCount" class="text-slate-500">0 items</span>
+      </div>
+      <div id="headlinesList" class="divide-y divide-slate-800/70"></div>
+    </div>
+  </section>
+
+  <!-- ===== TAB: INTELLIGENCE & ANALYTICS ===== -->
+  <section id="tab-intel" class="tab-pane hidden p-4 space-y-4">
+    <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <!-- Sentiment chart -->
+      <div class="panel">
+        <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+          <i data-lucide="bar-chart-3" style="width:13px;height:13px"></i> SENTIMENT DISTRIBUTION
+        </div>
+        <div class="p-4 space-y-3" id="sentimentChart"></div>
+      </div>
+      <!-- Keyword cloud -->
+      <div class="panel">
+        <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+          <i data-lucide="cloud" style="width:13px;height:13px"></i> KEYWORD FREQUENCY
+        </div>
+        <div class="p-4 flex flex-wrap gap-x-3 gap-y-2 items-baseline" id="keywordCloud"></div>
+      </div>
+    </div>
+
+    <!-- Entity extraction -->
+    <div class="panel">
+      <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+        <i data-lucide="scan-search" style="width:13px;height:13px"></i> ENTITY EXTRACTION
+      </div>
+      <div class="p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4" id="entityTables"></div>
+    </div>
+
+    <!-- Relationship map -->
+    <div class="panel">
+      <div class="panel-hd px-4 py-2.5 font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+        <i data-lucide="git-fork" style="width:13px;height:13px"></i> RELATIONSHIP MAP (CO-OCCURRENCE)
+      </div>
+      <div class="p-4 font-mono text-xs text-slate-300 space-y-1.5" id="relationshipMap"></div>
+    </div>
+  </section>
+
+  <!-- ===== TAB: RAW REPORT ===== -->
+  <section id="tab-report" class="tab-pane hidden p-4">
+    <div class="panel">
+      <div class="panel-hd px-4 py-2.5 flex flex-wrap items-center gap-2 justify-between">
+        <span class="font-mono text-[11px] tracking-widest text-slate-400 flex items-center gap-2">
+          <i data-lucide="file-terminal" style="width:13px;height:13px"></i> 20-SECTION INTELLIGENCE REPORT
+        </span>
+        <div class="flex gap-2">
+          <button id="btnGenReport2" class="flex items-center gap-1.5 rounded bg-risk-critical/15 border border-risk-critical/50 text-risk-critical font-mono text-[10px] tracking-widest px-3 py-1.5 hover:bg-risk-critical/25 transition-colors">
+            <i data-lucide="refresh-cw" style="width:12px;height:12px"></i> REGENERATE
+          </button>
+          <button id="btnCopyMd" class="flex items-center gap-1.5 rounded bg-cyan-400/15 border border-cyan-400/50 text-accent font-mono text-[10px] tracking-widest px-3 py-1.5 hover:bg-cyan-400/25 transition-colors">
+            <i data-lucide="clipboard-copy" style="width:12px;height:12px"></i> COPY MARKDOWN
+          </button>
+          <button id="btnCopyJson" class="flex items-center gap-1.5 rounded bg-risk-low/10 border border-risk-low/50 text-risk-low font-mono text-[10px] tracking-widest px-3 py-1.5 hover:bg-risk-low/20 transition-colors">
+            <i data-lucide="braces" style="width:12px;height:12px"></i> COPY JSON
+          </button>
+        </div>
+      </div>
+      <pre id="reportPre" class="report-pre p-5 overflow-x-auto whitespace-pre-wrap max-h-[70vh] overflow-y-auto">No report generated yet. Run a collection, then click GENERATE INTELLIGENCE REPORT.</pre>
+    </div>
+  </section>
+
+</main>
+</div>
+
+<!-- Toast -->
+<div id="toast" class="fixed bottom-5 right-5 z-[70] opacity-0 translate-y-2 pointer-events-none panel px-4 py-2.5 font-mono text-xs text-accent flex items-center gap-2">
+  <i data-lucide="check-circle-2" style="width:14px;height:14px"></i><span id="toastMsg">Copied</span>
+</div>
+
+<script>
+/* =====================================================================
+   SENTINEL — application logic
+   Modules:
+     1. LEXICONS   — dictionaries for the heuristic NLP engines
+     2. SIMULATION — high-quality fallback intelligence dataset
+     3. COLLECT    — Google News RSS fetch via CORS proxies + parser
+     4. ANALYZE    — entity / risk / sentiment / reliability / narrative
+     5. RENDER     — dashboard, feed, analytics tabs
+     6. REPORT     — 20-section Markdown + JSON generator, clipboard
+     7. APP        — state, events, boot
+   ===================================================================== */
+
+/* ---------------------------- 0. ICONS ------------------------------ */
+// Local inline-SVG icon set (Lucide-style: 24×24, stroke = currentColor).
+// Replaces the Lucide CDN so the file has no icon dependency and cannot
+// crash if a CDN is blocked. renderIcons() swaps <i data-lucide="name">
+// elements for inline <svg>, preserving class/style attributes.
+const ICONS = {
+  "radar": '<path d="M19 5 12 12"/><circle cx="12" cy="12" r="2"/><path d="M20.3 8A9 9 0 1 1 15 3.5"/><path d="M16.6 10.5A5 5 0 1 1 13 7.4"/>',
+  "siren": '<rect x="7" y="12" width="10" height="8" rx="1"/><path d="M12 2v2M5 5l1.4 1.4M19 5l-1.4 1.4"/><path d="M9 12v-2a3 3 0 0 1 6 0v2"/><path d="M5 20h14"/>',
+  "sliders-horizontal": '<path d="M3 6h6M13 6h8M3 12h10M17 12h4M3 18h4M11 18h10"/><circle cx="11" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
+  "satellite-dish": '<path d="M4 10a10 10 0 0 1 10 10"/><path d="M4 14a6 6 0 0 1 6 6"/><circle cx="5" cy="19" r="1"/><path d="m14 6 4 4"/><path d="M18 10a4 4 0 0 0-4-4"/>',
+  "flask-conical": '<path d="M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2"/><path d="M8.5 2h7"/><path d="M7 15h10"/>',
+  "grid-3x3": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>',
+  "globe-2": '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20a15 15 0 0 1 0-20"/>',
+  "bell-ring": '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="M4 2C2.8 3.7 2.2 5 2 7M20 2c1.2 1.7 1.8 3 2 5"/>',
+  "waves": '<path d="M2 7q2.5-2.4 5 0t5 0t5 0t5 0"/><path d="M2 12.5q2.5-2.4 5 0t5 0t5 0t5 0"/><path d="M2 18q2.5-2.4 5 0t5 0t5 0t5 0"/>',
+  "newspaper": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h6M7 12h10M7 16h10M17 8h.01"/>',
+  "bar-chart-3": '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-4"/>',
+  "cloud": '<path d="M17.5 19a4.5 4.5 0 0 0 0-9 6 6 0 0 0-11.4 2A4 4 0 0 0 7 19z"/>',
+  "scan-search": '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="11" cy="11" r="3"/><path d="m16 16-2.5-2.5"/>',
+  "git-fork": '<circle cx="12" cy="18" r="2"/><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 8v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"/><path d="M12 12v4"/>',
+  "file-terminal": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m8 15 2-2-2-2"/><path d="M12 17h4"/>',
+  "refresh-cw": '<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
+  "clipboard-copy": '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  "braces": '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
+  "file-text": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>',
+  "check-circle-2": '<circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/>',
+  "shield-alert": '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4M12 16h.01"/>',
+  "database": '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
+  "activity": '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  "flag": '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+  "building-2": '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18"/><path d="M2 22h20"/><path d="M10 6h1M14 6h-1M10 10h1M14 10h-1M10 14h1M14 14h-1M10 18h1M14 18h-1"/>',
+  "user-round": '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
+  "cpu": '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/>',
+  "loader-2": '<path d="M21 12a9 9 0 1 1-6.2-8.6"/>',
+};
+
+// Swap every <i data-lucide> placeholder for an inline SVG. Safe to call
+// repeatedly — it only touches elements that still exist as <i> tags.
+function renderIcons(root = document) {
+  root.querySelectorAll("i[data-lucide]").forEach(el => {
+    const paths = ICONS[el.dataset.lucide];
+    if (!paths) { el.remove(); return; }
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    if (el.getAttribute("class")) svg.setAttribute("class", el.getAttribute("class"));
+    if (el.getAttribute("style")) svg.setAttribute("style", el.getAttribute("style") + ";display:inline-block;vertical-align:middle");
+    else svg.setAttribute("style", "width:16px;height:16px;display:inline-block;vertical-align:middle");
+    svg.innerHTML = paths;
+    el.replaceWith(svg);
+  });
+}
+
+/* ---------------------------- 1. LEXICONS --------------------------- */
+const LEX = {
+  countries: ["United States","US","USA","China","Russia","Ukraine","Iran","Israel","Taiwan","North Korea","South Korea","Japan","India","Pakistan","United Kingdom","UK","Germany","France","Brunei","Malaysia","Singapore","Indonesia","Philippines","Australia","Canada","Brazil","Saudi Arabia","Turkey","Egypt","Nigeria","South Africa","Mexico","Vietnam","Thailand","Poland","Netherlands","Italy","Spain","Sweden","Norway","Finland","Switzerland","Qatar","UAE","Yemen","Syria","Iraq","Afghanistan","Myanmar","Venezuela","Argentina"],
+  orgs: ["NATO","United Nations","UN","European Union","EU","ASEAN","OPEC","IMF","World Bank","WHO","Interpol","Europol","CIA","FBI","NSA","GCHQ","Mossad","Pentagon","Kremlin","White House","Microsoft","Google","Apple","Amazon","Meta","OpenAI","Anthropic","NVIDIA","Intel","Cisco","CrowdStrike","Palo Alto Networks","Mandiant","Kaspersky","Huawei","TSMC","Samsung","Boeing","Lockheed Martin","Raytheon","Airbus","Tesla","SpaceX","Gazprom","Aramco","Hezbollah","Hamas","ISIS","Wagner Group","Lazarus Group","APT28","APT29","LockBit","BlackCat","Cl0p","Scattered Spider","Federal Reserve","SEC","CISA","ENISA"],
+  people: ["Biden","Trump","Putin","Zelensky","Xi Jinping","Modi","Netanyahu","Kim Jong Un","Macron","Scholz","Starmer","Erdogan","Anwar Ibrahim","Prabowo","Marcos","Albanese","Powell","Lagarde","Musk","Altman","Nadella","Pichai","Guterres"],
+  tech: ["AI","artificial intelligence","machine learning","ransomware","malware","zero-day","phishing","botnet","deepfake","quantum","blockchain","cryptocurrency","5G","6G","satellite","drone","UAV","hypersonic","semiconductor","chip","cloud","VPN","firewall","LLM","spyware","DDoS","IoT","biometric","GPS","encryption"],
+  risk: {
+    Cyber:     ["breach","hack","hacked","ransomware","malware","phishing","zero-day","exploit","vulnerability","data leak","cyberattack","cyber attack","ddos","botnet","spyware","intrusion","exfiltration","credential","dark web"],
+    Political: ["election","coup","sanctions","protest","impeach","parliament","diplomatic","treaty","referendum","corruption","regime","opposition","legislation","summit","annex","ceasefire","negotiation"],
+    Security:  ["attack","missile","military","troops","strike","terror","explosion","conflict","war","invasion","hostage","insurgent","weapons","nuclear","drone strike","border","escalation","casualties","armed"],
+    Economic:  ["inflation","recession","default","tariff","market crash","layoffs","gdp","interest rate","supply chain","embargo","currency","debt","bankruptcy","stock plunge","trade war","shortage","devaluation"],
+  },
+  critical: ["nuclear","invasion","assassination","mass casualty","critical infrastructure","state of emergency","zero-day","catastrophic","declared war","market crash","pandemic"],
+  posWords: ["agreement","recovery","growth","breakthrough","success","stabilize","peace","resolved","cooperation","improve","secured","patched","restored","gains","progress","deal","boost","strengthen"],
+  negWords: ["attack","breach","crisis","collapse","threat","warning","failure","dead","killed","losses","decline","fear","escalation","risk","exposed","stolen","sanctions","conflict","shortage","disrupt","plunge","alarm"],
+  stop: new Set("the a an and or but of in on at to for with from by as is are was were be been it its this that these those over under after before amid into their his her they we you our new says said say will would could may might has have had not no more most about than when where who what how why which also its up down out off just other some any".split(" ")),
+  // Source reliability tiers (Tier 1 = highest). Unlisted sources default to Tier 5.
+  tiers: {
+    1: ["reuters","associated press","ap news","afp","bbc"],
+    2: ["financial times","wall street journal","wsj","the guardian","bloomberg","the new york times","nyt","the economist","washington post"],
+    3: ["cnn","cnbc","al jazeera","politico","axios","the hill","sky news","france 24","dw","nikkei","abc news","nbc news","cbs news","the straits times","channel news asia","cna"],
+    4: ["the register","bleepingcomputer","the record","dark reading","securityweek","krebs","wired","ars technica","techcrunch","defense one","borneo bulletin","the star","new straits times"],
+    6: ["blog","medium","substack","buzzfeed","daily mail","new york post"],
+    7: ["twitter","x.com","telegram","reddit","4chan","rumble","forum"],
+  },
+};
+
+/* --------------------------- 2. SIMULATION --------------------------- */
+// High-fidelity offline dataset so the dashboard works with zero network.
+function simulationArticles() {
+  const h = (hoursAgo) => new Date(Date.now() - hoursAgo * 3600e3);
+  return [
+    { title: "Ransomware group LockBit claims breach of European energy grid operator, demands $70M", source: "Reuters", link: "#", pubDate: h(3), desc: "Critical infrastructure operator confirms intrusion into corporate IT network; OT systems isolated. CISA and ENISA coordinating response amid fears of cascading supply chain disruption across Germany and Poland." },
+    { title: "Zero-day vulnerability in widely used VPN appliances actively exploited, CISA issues emergency directive", source: "BleepingComputer", link: "#", pubDate: h(6), desc: "Researchers at Mandiant attribute early exploitation to APT29. Federal agencies ordered to patch within 24 hours as proof-of-concept exploit circulates on dark web forums." },
+    { title: "ASEAN summit opens in Kuala Lumpur with South China Sea tensions topping agenda", source: "Channel News Asia", link: "#", pubDate: h(10), desc: "Leaders from Malaysia, Philippines, Vietnam and Indonesia push for binding code of conduct as China increases coast guard patrols. Diplomatic negotiation continues amid maritime incidents." },
+    { title: "Federal Reserve signals rates to hold as inflation cools; markets post modest gains", source: "Bloomberg", link: "#", pubDate: h(14), desc: "Powell cites improving supply chain conditions and steady GDP growth. Analysts see recovery momentum but warn tariff uncertainty could reverse progress in semiconductor sector." },
+    { title: "Massive phishing campaign impersonates Microsoft 365 login pages, credentials stolen at scale", source: "Dark Reading", link: "#", pubDate: h(18), desc: "Scattered Spider linked to adversary-in-the-middle kits targeting finance and healthcare. CrowdStrike telemetry shows 40% surge in credential exfiltration attempts this quarter." },
+    { title: "Ukraine reports drone strike on logistics hub as ceasefire negotiations stall", source: "BBC", link: "#", pubDate: h(22), desc: "Escalation follows failed summit; NATO monitoring troop movements near the border. Kremlin denies involvement while Zelensky calls for expanded air defense cooperation." },
+    { title: "Taiwan semiconductor exports hit record as TSMC accelerates 2nm production", source: "Nikkei", link: "#", pubDate: h(30), desc: "Chip supply chain resilience improves though analysts warn of concentration risk. US and Japan announce cooperation on advanced semiconductor packaging and export controls." },
+    { title: "Interpol operation dismantles cybercrime network spanning 12 countries, 200 arrests", source: "Associated Press", link: "#", pubDate: h(38), desc: "Coordinated raids with Europol seize botnet infrastructure used for DDoS-for-hire and cryptocurrency laundering. Officials call it a breakthrough in international cooperation against organized cybercrime." },
+    { title: "Oil prices spike after drone attack on Red Sea shipping; insurers raise war-risk premiums", source: "Financial Times", link: "#", pubDate: h(44), desc: "Houthi-claimed strike disrupts supply chain through key chokepoint. OPEC monitoring; economists warn sustained disruption could reignite inflation across Europe and Asia." },
+    { title: "Deepfake audio of central bank governor triggers brief currency plunge before debunking", source: "Wired", link: "#", pubDate: h(52), desc: "AI-generated disinformation spread via Telegram channels; regulators call for watermarking standards. Incident highlights growing threat of synthetic media to market stability." },
+    { title: "Malaysia and Singapore sign digital economy pact covering AI governance and data flows", source: "The Straits Times", link: "#", pubDate: h(60), desc: "Agreement establishes cross-border framework for cloud services, cybersecurity certification and fintech cooperation. Analysts see progress toward regional digital integration under ASEAN." },
+    { title: "Unverified Telegram channels claim new data leak of government contractor files", source: "Telegram OSINT Watch", link: "#", pubDate: h(65), desc: "Alleged 2TB exfiltration remains unconfirmed; no sample data validated. Analysts urge caution — claims may be recycled from prior breach or fabricated for influence purposes." },
+  ].map(a => ({ ...a, sim: true }));
+}
+
+/* ---------------------------- 3. COLLECT ---------------------------- */
+const PROXIES = [
+  u => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
+  u => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+  u => `https://images1-focus-opensocial.googleusercontent.com/gadgets/proxy?container=focus&refresh=3600&url=${encodeURIComponent(u)}`,
+];
+
+function buildRssUrl(query, lang, country) {
+  const q = encodeURIComponent(query);
+  const ceid = `${country}:${lang.split("-")[0]}`;
+  return `https://news.google.com/rss/search?q=${q}&hl=${lang}&gl=${country}&ceid=${ceid}`;
+}
+
+async function fetchWithTimeout(url, ms = 9000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try { return await fetch(url, { signal: ctrl.signal }); }
+  finally { clearTimeout(t); }
+}
+
+// Try each proxy in order; return parsed articles or null on total failure.
+async function collectLive(query, lang, country) {
+  const rssUrl = buildRssUrl(query, lang, country);
+  for (const wrap of PROXIES) {
+    try {
+      const res = await fetchWithTimeout(wrap(rssUrl));
+      if (!res.ok) continue;
+      const text = await res.text();
+      const items = parseRss(text);
+      if (items.length) return items;
+    } catch (_) { /* proxy failed — try next */ }
+  }
+  return null;
+}
+
+function parseRss(xmlText) {
+  const doc = new DOMParser().parseFromString(xmlText, "text/xml");
+  if (doc.querySelector("parsererror")) return [];
+  return [...doc.querySelectorAll("item")].map(item => {
+    const get = (sel) => item.querySelector(sel)?.textContent?.trim() || "";
+    const rawTitle = get("title");
+    // Google News titles are usually "Headline - Source"
+    const m = rawTitle.match(/^(.*)\s-\s([^-]+)$/);
+    const descHtml = get("description");
+    const tmp = document.createElement("div"); tmp.innerHTML = descHtml;
+    return {
+      title: m ? m[1].trim() : rawTitle,
+      source: get("source") || (m ? m[2].trim() : "Unknown"),
+      link: get("link"),
+      pubDate: new Date(get("pubDate") || Date.now()),
+      desc: (tmp.textContent || "").replace(/\s+/g, " ").trim().slice(0, 400),
+      sim: false,
+    };
+  }).filter(a => a.title);
+}
+
+/* ---------------------------- 4. ANALYZE ---------------------------- */
+const RISK_ORDER = ["Low", "Medium", "High", "Critical"];
+
+function escRe(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+function containsWord(text, term){
+  return new RegExp(`(^|[^A-Za-z])${escRe(term)}([^A-Za-z]|$)`, "i").test(text);
+}
+
+function reliabilityTier(source) {
+  const s = (source || "").toLowerCase();
+  for (const [tier, names] of Object.entries(LEX.tiers)) {
+    if (names.some(n => s.includes(n))) return Number(tier);
+  }
+  return 5; // unlisted / unrated
+}
+
+function analyzeArticle(a) {
+  const text = `${a.title}. ${a.desc}`;
+  const find = list => list.filter(t => containsWord(text, t));
+
+  const entities = {
+    Countries: find(LEX.countries),
+    Organizations: find(LEX.orgs),
+    People: find(LEX.people),
+    Technologies: [...new Set(find(LEX.tech).map(t => t.length <= 3 ? t.toUpperCase() : t))],
+  };
+
+  // Risk: score each category by keyword hits; critical terms escalate.
+  const risks = {};
+  let domCat = null, domScore = -1;
+  for (const [cat, words] of Object.entries(LEX.risk)) {
+    const hits = words.filter(w => containsWord(text, w)).length;
+    const crit = LEX.critical.some(w => containsWord(text, w));
+    let level = "Low";
+    if (crit && hits >= 1) level = "Critical";
+    else if (hits >= 4) level = "Critical";
+    else if (hits >= 3) level = "High";
+    else if (hits >= 1) level = "Medium";
+    risks[cat] = { hits, level };
+    if (hits > domScore) { domScore = hits; domCat = cat; }
+  }
+  const maxLevel = Object.values(risks).reduce((m, r) =>
+    RISK_ORDER.indexOf(r.level) > RISK_ORDER.indexOf(m) ? r.level : m, "Low");
+
+  // Sentiment
+  const pos = LEX.posWords.filter(w => containsWord(text, w)).length;
+  const neg = LEX.negWords.filter(w => containsWord(text, w)).length;
+  let sentiment = "Neutral";
+  if (pos > 0 && neg > 0 && Math.abs(pos - neg) <= 1) sentiment = "Mixed";
+  else if (pos > neg) sentiment = "Positive";
+  else if (neg > pos) sentiment = "Negative";
+
+  return { ...a, entities, risks, riskLevel: maxLevel, category: domScore > 0 ? domCat : "General",
+           sentiment, tier: reliabilityTier(a.source) };
+}
+
+// Corpus-level analytics: keywords, relationships, narratives, geo, timeline.
+function analyzeCorpus(articles) {
+  const kw = {};
+  articles.forEach(a => {
+    (a.title + " " + a.desc).toLowerCase().replace(/[^a-z\s-]/g, " ").split(/\s+/)
+      .filter(w => w.length > 3 && !LEX.stop.has(w))
+      .forEach(w => kw[w] = (kw[w] || 0) + 1);
+  });
+  const keywords = Object.entries(kw).sort((x, y) => y[1] - x[1]).slice(0, 30);
+
+  // Relationships: entity pairs co-occurring in the same article
+  const pairCount = {};
+  articles.forEach(a => {
+    const ents = [...new Set(Object.values(a.entities).flat())].slice(0, 8);
+    for (let i = 0; i < ents.length; i++)
+      for (let j = i + 1; j < ents.length; j++) {
+        const key = [ents[i], ents[j]].sort().join(" ⇄ ");
+        pairCount[key] = (pairCount[key] || 0) + 1;
+      }
+  });
+  const relationships = Object.entries(pairCount).sort((x, y) => y[1] - x[1]).slice(0, 14);
+
+  // Narratives: group articles sharing a dominant top-keyword
+  const topSet = keywords.slice(0, 8).map(k => k[0]);
+  const narratives = topSet.map(k => ({
+    theme: k,
+    articles: articles.filter(a => (a.title + " " + a.desc).toLowerCase().includes(k)),
+  })).filter(n => n.articles.length >= 2).slice(0, 5)
+    .map(n => ({ ...n,
+      label: `Narrative cluster around "${n.theme}" — ${n.articles.length} items, dominant tone ${modal(n.articles.map(a=>a.sentiment))}`,
+    }));
+
+  // Geographic hotspots: country mention counts weighted by risk
+  const geo = {};
+  articles.forEach(a => a.entities.Countries.forEach(c => {
+    const norm = ({US:"United States",USA:"United States",UK:"United Kingdom"})[c] || c;
+    geo[norm] = geo[norm] || { count: 0, maxRisk: "Low" };
+    geo[norm].count++;
+    if (RISK_ORDER.indexOf(a.riskLevel) > RISK_ORDER.indexOf(geo[norm].maxRisk)) geo[norm].maxRisk = a.riskLevel;
+  }));
+  const hotspots = Object.entries(geo).sort((x, y) => y[1].count - x[1].count).slice(0, 8);
+
+  // Entity aggregates
+  const entAgg = { Countries: {}, Organizations: {}, People: {}, Technologies: {} };
+  articles.forEach(a => Object.entries(a.entities).forEach(([k, list]) =>
+    list.forEach(e => entAgg[k][e] = (entAgg[k][e] || 0) + 1)));
+
+  // Sentiment distribution
+  const sent = { Positive: 0, Neutral: 0, Negative: 0, Mixed: 0 };
+  articles.forEach(a => sent[a.sentiment]++);
+
+  // Risk matrix aggregate: max level seen per category + counts
+  const matrix = {};
+  for (const cat of Object.keys(LEX.risk)) {
+    const levels = articles.map(a => a.risks[cat].level);
+    matrix[cat] = {
+      level: levels.reduce((m, l) => RISK_ORDER.indexOf(l) > RISK_ORDER.indexOf(m) ? l : m, "Low"),
+      counts: RISK_ORDER.map(L => levels.filter(l => l === L).length),
+    };
+  }
+
+  const timeline = [...articles].sort((a, b) => b.pubDate - a.pubDate);
+  const alerts = articles.filter(a => a.riskLevel === "Critical" || a.riskLevel === "High")
+                         .sort((a, b) => RISK_ORDER.indexOf(b.riskLevel) - RISK_ORDER.indexOf(a.riskLevel));
+
+  return { keywords, relationships, narratives, hotspots, entAgg, sent, matrix, timeline, alerts };
+}
+
+function modal(arr) {
+  const c = {}; arr.forEach(x => c[x] = (c[x] || 0) + 1);
+  return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || "Neutral";
+}
+
+/* ----------------------------- 5. RENDER ----------------------------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const riskClass = l => ({Low:"b-low",Medium:"b-medium",High:"b-high",Critical:"b-critical"})[l] || "b-neutral";
+const riskColor = l => ({Low:"#22e07a",Medium:"#ffd23f",High:"#ff8a2a",Critical:"#ff3b5c"})[l];
+const sentClass = s => ({Positive:"b-low",Negative:"b-critical",Mixed:"b-high",Neutral:"b-neutral"})[s];
+const fmtT = d => d.toISOString().replace("T"," ").slice(0,16) + "Z";
+const ago = d => { const h = (Date.now()-d)/3600e3; return h<1 ? `${Math.max(1,Math.round(h*60))}m ago` : h<48 ? `${Math.round(h)}h ago` : `${Math.round(h/24)}d ago`; };
+
+function renderAll() {
+  const A = APP.articles, C = APP.corpus;
+  // Header stats
+  $("stArticles").textContent = A.length;
+  $("stSources").textContent = new Set(A.map(a => a.source)).size;
+  $("stEntities").textContent = Object.values(C.entAgg).reduce((n, o) => n + Object.keys(o).length, 0);
+  $("stAlerts").textContent = C.alerts.length;
+  $("stSync").textContent = new Date().toTimeString().slice(0, 8);
+  $("feedCount").textContent = `${A.length} items`;
+
+  // THREATCON
+  const overall = A.reduce((m, a) => RISK_ORDER.indexOf(a.riskLevel) > RISK_ORDER.indexOf(m) ? a.riskLevel : m, "Low");
+  $("threatconLevel").textContent = overall.toUpperCase();
+  $("threatDot").style.color = $("threatDot").style.background = riskColor(overall);
+
+  // Ticker (duplicated for seamless loop)
+  const tick = C.alerts.slice(0, 6).map(a => `▲ [${a.riskLevel.toUpperCase()}] ${esc(a.title)}`).join("   •   ")
+            || A.slice(0, 6).map(a => esc(a.title)).join("   •   ") || "No items collected.";
+  $("ticker").innerHTML = `${tick}   •   ${tick}   •   `;
+
+  renderStatusCards(A, C, overall);
+  renderRiskMatrix(C);
+  renderHotspots(C);
+  renderAlerts(C);
+  renderNarratives(C);
+  renderFeed(A);
+  renderSentiment(C);
+  renderKeywords(C);
+  renderEntities(C);
+  renderRelationships(C);
+  renderIcons();
+}
+
+function renderStatusCards(A, C, overall) {
+  const cards = [
+    { icon: "shield-alert", label: "OVERALL THREAT", value: overall.toUpperCase(), color: riskColor(overall), sub: `${C.alerts.length} priority alerts` },
+    { icon: "database", label: "ITEMS COLLECTED", value: A.length, color: "#38e5ff", sub: `${new Set(A.map(a=>a.source)).size} distinct sources` },
+    { icon: "scan-search", label: "ENTITIES TRACKED", value: Object.values(C.entAgg).reduce((n,o)=>n+Object.keys(o).length,0), color: "#38e5ff", sub: "orgs · people · tech · geo" },
+    { icon: "activity", label: "DOMINANT SENTIMENT", value: Object.entries(C.sent).sort((a,b)=>b[1]-a[1])[0]?.[0].toUpperCase() || "—", color: "#c084fc", sub: `${C.narratives.length} narratives detected` },
+  ];
+  $("statusCards").innerHTML = cards.map(c => `
+    <div class="panel p-4">
+      <div class="flex items-center justify-between">
+        <span class="font-mono text-[10px] tracking-widest text-slate-500">${c.label}</span>
+        <i data-lucide="${c.icon}" style="width:15px;height:15px;color:${c.color}"></i>
+      </div>
+      <div class="mt-2 text-2xl font-bold" style="color:${c.color};text-shadow:0 0 16px ${c.color}44">${c.value}</div>
+      <div class="mt-1 font-mono text-[10px] text-slate-500">${c.sub}</div>
+    </div>`).join("");
+}
+
+function renderRiskMatrix(C) {
+  $("riskMatrix").innerHTML = `
+    <div class="grid grid-cols-[auto_1fr_1fr_1fr_1fr] gap-1 font-mono text-[10px]">
+      <div></div>${RISK_ORDER.map(L=>`<div class="text-center text-slate-500 pb-1">${L.slice(0,4).toUpperCase()}</div>`).join("")}
+      ${Object.entries(C.matrix).map(([cat, m]) => `
+        <div class="pr-2 py-2 text-slate-400 flex items-center">${cat.toUpperCase()}</div>
+        ${m.counts.map((n, i) => {
+          const active = RISK_ORDER[i] === m.level;
+          const col = riskColor(RISK_ORDER[i]);
+          return `<div class="rounded text-center py-2 border ${n? "":"opacity-30"}"
+            style="border-color:${col}${active?'':'33'};color:${col};background:${col}${active?'22':'0d'};${active?`box-shadow:0 0 10px ${col}33`:''}">${n}</div>`;
+        }).join("")}`).join("")}
+    </div>
+    <div class="mt-3 font-mono text-[10px] text-slate-500">Cells = article counts per category × severity. Glow = current assessed level.</div>`;
+}
+
+function renderHotspots(C) {
+  $("geoHotspots").innerHTML = C.hotspots.length ? C.hotspots.map(([name, g]) => {
+    const w = Math.min(100, g.count / C.hotspots[0][1].count * 100);
+    return `
+    <div>
+      <div class="flex justify-between font-mono text-[11px] mb-1">
+        <span class="text-slate-300">${esc(name)}</span>
+        <span class="flex items-center gap-2"><span class="badge ${riskClass(g.maxRisk)}">${g.maxRisk}</span><span class="text-slate-500">${g.count}</span></span>
+      </div>
+      <div class="h-1.5 bg-slate-800 rounded"><div class="h-1.5 rounded" style="width:${w}%;background:${riskColor(g.maxRisk)};box-shadow:0 0 8px ${riskColor(g.maxRisk)}66"></div></div>
+    </div>`;
+  }).join("") : `<div class="font-mono text-xs text-slate-500">No geographic entities detected yet.</div>`;
+}
+
+function renderAlerts(C) {
+  $("alertsFeed").innerHTML = C.alerts.length ? C.alerts.map(a => `
+    <div class="rounded border p-2.5" style="border-color:${riskColor(a.riskLevel)}44;background:${riskColor(a.riskLevel)}0a">
+      <div class="flex items-center gap-2 mb-1">
+        <span class="badge ${riskClass(a.riskLevel)}">${a.riskLevel}</span>
+        <span class="badge b-neutral">${a.category}</span>
+        <span class="font-mono text-[10px] text-slate-500 ml-auto">${ago(a.pubDate)}</span>
+      </div>
+      <div class="text-[13px] leading-snug text-slate-200">${esc(a.title)}</div>
+    </div>`).join("") : `<div class="font-mono text-xs text-slate-500 p-2">No high/critical alerts in current window. Condition GREEN.</div>`;
+}
+
+function renderNarratives(C) {
+  $("narrativeCards").innerHTML = C.narratives.length ? C.narratives.map(n => `
+    <div class="rounded border border-slate-700/70 bg-slate-800/30 p-3">
+      <div class="font-mono text-[10px] tracking-widest text-accent mb-1.5">「 ${esc(n.theme.toUpperCase())} 」</div>
+      <div class="text-[12px] text-slate-300 leading-snug">${esc(n.label)}</div>
+      <div class="mt-2 font-mono text-[10px] text-slate-500">${n.articles.slice(0,2).map(a=>"› "+esc(a.title.slice(0,70))+"…").join("<br>")}</div>
+    </div>`).join("") : `<div class="font-mono text-xs text-slate-500">No repeated narrative clusters detected across the current corpus.</div>`;
+}
+
+function renderFeed(A) {
+  $("headlinesList").innerHTML = A.length ? [...A].sort((a,b)=>b.pubDate-a.pubDate).map((a, i) => `
+    <div class="p-4 hover:bg-slate-800/20 transition-colors">
+      <div class="flex flex-wrap items-center gap-2 mb-1.5">
+        <span class="badge ${riskClass(a.riskLevel)}">${a.riskLevel}</span>
+        <span class="badge b-cyan">${a.category}</span>
+        <span class="badge ${sentClass(a.sentiment)}">${a.sentiment}</span>
+        <span class="badge b-neutral">TIER ${a.tier}</span>
+        <span class="font-mono text-[10px] text-slate-500 ml-auto">${esc(a.source)} · ${ago(a.pubDate)}</span>
+      </div>
+      <div class="text-[14px] font-medium text-slate-100 leading-snug">
+        ${a.link && a.link !== "#" ? `<a href="${esc(a.link)}" target="_blank" rel="noopener" class="hover:text-accent">${esc(a.title)}</a>` : esc(a.title)}
+      </div>
+      ${a.desc ? `
+      <button class="mt-1.5 font-mono text-[10px] tracking-widest text-slate-500 hover:text-accent" onclick="const d=this.nextElementSibling;d.classList.toggle('hidden');this.textContent=d.classList.contains('hidden')?'▸ EXPAND SUMMARY':'▾ COLLAPSE'">▸ EXPAND SUMMARY</button>
+      <div class="hidden mt-1.5 text-[12px] text-slate-400 leading-relaxed border-l-2 border-slate-700 pl-3">${esc(a.desc)}
+        <div class="mt-1.5 font-mono text-[10px] text-slate-600">ENTITIES: ${esc(Object.values(a.entities).flat().join(", ") || "none detected")}</div>
+      </div>` : ""}
+    </div>`).join("") : `<div class="p-6 font-mono text-xs text-slate-500">Feed empty — run INITIATE COLLECTION or LOAD SIMULATION DATA.</div>`;
+}
+
+function renderSentiment(C) {
+  const total = Object.values(C.sent).reduce((a,b)=>a+b,0) || 1;
+  const colors = { Positive:"#22e07a", Neutral:"#94a3b8", Negative:"#ff3b5c", Mixed:"#ff8a2a" };
+  $("sentimentChart").innerHTML = Object.entries(C.sent).map(([k, v]) => `
+    <div>
+      <div class="flex justify-between font-mono text-[11px] mb-1">
+        <span style="color:${colors[k]}">${k.toUpperCase()}</span>
+        <span class="text-slate-400">${v} · ${Math.round(v/total*100)}%</span>
+      </div>
+      <div class="h-2.5 bg-slate-800 rounded"><div class="h-2.5 rounded" style="width:${v/total*100}%;background:${colors[k]};box-shadow:0 0 10px ${colors[k]}55"></div></div>
+    </div>`).join("");
+}
+
+function renderKeywords(C) {
+  $("keywordCloud").innerHTML = C.keywords.length ? C.keywords.map(([w, n], i) => {
+    const size = Math.max(11, 26 - i * 1.1);
+    const col = i < 3 ? "#38e5ff" : i < 10 ? "#93c5fd" : "#64748b";
+    return `<span class="font-mono" style="font-size:${size}px;color:${col}" title="${n} mentions">${esc(w)}<sup class="text-slate-600 text-[9px]">${n}</sup></span>`;
+  }).join("") : `<span class="font-mono text-xs text-slate-500">No keyword data.</span>`;
+}
+
+function renderEntities(C) {
+  const icons = { Countries:"flag", Organizations:"building-2", People:"user-round", Technologies:"cpu" };
+  $("entityTables").innerHTML = Object.entries(C.entAgg).map(([cat, obj]) => {
+    const rows = Object.entries(obj).sort((a,b)=>b[1]-a[1]).slice(0, 8);
+    return `
+    <div>
+      <div class="font-mono text-[10px] tracking-widest text-slate-400 mb-2 flex items-center gap-1.5">
+        <i data-lucide="${icons[cat]}" style="width:12px;height:12px"></i> ${cat.toUpperCase()}
+      </div>
+      <table class="w-full font-mono text-[11px]">
+        ${rows.map(([e, n]) => `<tr class="border-b border-slate-800/60"><td class="py-1 text-slate-300">${esc(e)}</td><td class="py-1 text-right text-accent">${n}</td></tr>`).join("")
+          || `<tr><td class="py-1 text-slate-600">— none —</td></tr>`}
+      </table>
+    </div>`;
+  }).join("");
+}
+
+function renderRelationships(C) {
+  $("relationshipMap").innerHTML = C.relationships.length ? C.relationships.map(([pair, n]) => {
+    const bars = "█".repeat(Math.min(10, n * 2)) + "░".repeat(Math.max(0, 10 - n * 2));
+    return `<div class="flex items-center gap-3"><span class="text-accent w-24 shrink-0">[${bars}]</span><span class="text-slate-300">${esc(pair)}</span><span class="text-slate-600 ml-auto">×${n}</span></div>`;
+  }).join("") : `<div class="text-slate-500">Insufficient entity co-occurrence to map relationships.</div>`;
+}
+
+/* ----------------------------- 6. REPORT ----------------------------- */
+function tierLabel(t){ return `Tier ${t}` + (t<=2?" (High reliability)":t<=4?" (Moderate)":t===5?" (Unrated)":" (Low / unverified)"); }
+
+function generateReport() {
+  const A = APP.articles, C = APP.corpus, P = APP.params;
+  if (!A.length) { toast("No data — run a collection first."); return; }
+  const now = new Date();
+  const overall = A.reduce((m,a)=>RISK_ORDER.indexOf(a.riskLevel)>RISK_ORDER.indexOf(m)?a.riskLevel:m,"Low");
+  const srcMode = APP.mode === "live" ? "LIVE (Google News RSS)" : "SIMULATION (offline dataset)";
+  const topEnt = cat => Object.entries(C.entAgg[cat]).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([e,n])=>`${e} (${n})`).join(", ") || "None detected";
+  const line = "\n";
+  const md = [];
+
+  md.push(`# INTELLIGENCE REPORT — ${P.keywords.toUpperCase()}`);
+  md.push(`> Generated: ${fmtT(now)} · Mode: ${srcMode} · Window: ${P.range==="0"?"all retrieved":"last "+P.range+"h"} · Region: ${P.country} · Classification: OPEN SOURCE / UNCLASSIFIED\n`);
+
+  md.push(`## 1. Executive Summary`);
+  md.push(`Collection against query "${P.keywords}" returned ${A.length} items from ${new Set(A.map(a=>a.source)).size} sources. Overall assessed threat condition: **${overall.toUpperCase()}** with ${C.alerts.length} high/critical alert(s). Dominant sentiment is ${Object.entries(C.sent).sort((a,b)=>b[1]-a[1])[0][0]}; ${C.narratives.length} narrative cluster(s) detected. Primary risk driver: ${Object.entries(C.matrix).sort((a,b)=>RISK_ORDER.indexOf(b[1].level)-RISK_ORDER.indexOf(a[1].level))[0][0]}.\n`);
+
+  md.push(`## 2. Top Headlines`);
+  C.timeline.slice(0, 10).forEach((a, i) => md.push(`${i+1}. **[${a.riskLevel}]** ${a.title} — *${a.source}* (${tierLabel(a.tier)}, ${fmtT(a.pubDate)})`));
+  md.push("");
+
+  md.push(`## 3. Timeline`);
+  C.timeline.forEach(a => md.push(`- ${fmtT(a.pubDate)} — ${a.title} (${a.category}/${a.riskLevel})`));
+  md.push("");
+
+  md.push(`## 4. Geographic Analysis`);
+  md.push(C.hotspots.length ? "| Location | Mentions | Max Risk |\n|---|---|---|" : "No geographic entities detected.");
+  C.hotspots.forEach(([n, g]) => md.push(`| ${n} | ${g.count} | ${g.maxRisk} |`));
+  md.push("");
+
+  md.push(`## 5. Stakeholder Analysis`);
+  md.push(`- **Organizations:** ${topEnt("Organizations")}`);
+  md.push(`- **People:** ${topEnt("People")}`);
+  md.push(`- **States:** ${topEnt("Countries")}`);
+  md.push(`Assessment: entities with highest mention frequency are assessed as the principal actors shaping this topic in the current window.\n`);
+
+  md.push(`## 6. Trend Analysis`);
+  const recent = A.filter(a => (Date.now()-a.pubDate)/3600e3 <= 24).length;
+  md.push(`- Tempo: ${recent} of ${A.length} items published in the last 24h (${Math.round(recent/A.length*100)}%). ${recent/A.length>0.5?"Reporting tempo is ACCELERATING.":"Reporting tempo is steady/declining."}`);
+  md.push(`- Leading keywords: ${C.keywords.slice(0,8).map(k=>k[0]).join(", ")}.\n`);
+
+  md.push(`## 7. Risk Matrix`);
+  md.push(`| Category | Assessed Level | Low | Med | High | Crit |\n|---|---|---|---|---|---|`);
+  Object.entries(C.matrix).forEach(([cat, m]) => md.push(`| ${cat} | **${m.level}** | ${m.counts.join(" | ")} |`));
+  md.push("");
+
+  md.push(`## 8. Opportunity Matrix`);
+  const posA = A.filter(a=>a.sentiment==="Positive");
+  md.push(posA.length ? posA.slice(0,5).map(a=>`- **Opportunity:** ${a.title} — potential opening for engagement/positioning (source: ${a.source}).`).join("\n") : "- No clearly positive developments detected; opportunity space is limited in this window.");
+  md.push("");
+
+  md.push(`## 9. Sentiment Analysis`);
+  Object.entries(C.sent).forEach(([k,v]) => md.push(`- ${k}: ${v} (${Math.round(v/(A.length||1)*100)}%)`));
+  md.push("");
+
+  md.push(`## 10. Narrative Detection`);
+  md.push(C.narratives.length ? C.narratives.map(n=>`- ${n.label}`).join("\n") : "- No repeated narrative clusters detected.");
+  md.push("");
+
+  md.push(`## 11. Entity Extraction`);
+  ["Organizations","People","Countries","Technologies"].forEach(cat => md.push(`- **${cat}:** ${topEnt(cat)}`));
+  md.push("");
+
+  md.push(`## 12. Relationship Mapping`);
+  md.push(C.relationships.length ? C.relationships.map(([p,n])=>`- ${p} (co-occurs in ${n} item${n>1?"s":""})`).join("\n") : "- Insufficient co-occurrence data.");
+  md.push("");
+
+  md.push(`## 13. Keyword Statistics`);
+  md.push(C.keywords.slice(0,15).map(([w,n])=>`- ${w}: ${n}`).join("\n") + "\n");
+
+  md.push(`## 14. Intelligence Gaps`);
+  md.push(`- Single-source claims not yet corroborated: ${A.filter(a=>a.tier>=5).length} item(s) from Tier 5–7 sources.`);
+  md.push(`- No primary-document verification performed (headlines/summaries only).`);
+  md.push(`- Non-English and paywalled reporting under-represented in this collection.\n`);
+
+  md.push(`## 15. Recommended Monitoring`);
+  md.push(`- Re-task collection every 6–12h on: ${C.keywords.slice(0,5).map(k=>k[0]).join(", ")}.`);
+  md.push(`- Watch entities: ${topEnt("Organizations").split(", ").slice(0,3).join(", ")}.`);
+  md.push(`- Elevate alerting threshold if additional CRITICAL items appear within 24h.\n`);
+
+  md.push(`## 16. Source Table`);
+  md.push(`| Source | Items | Reliability |\n|---|---|---|`);
+  const srcMap = {};
+  A.forEach(a => { srcMap[a.source] = srcMap[a.source] || { n:0, t:a.tier }; srcMap[a.source].n++; });
+  Object.entries(srcMap).sort((x,y)=>x[1].t-y[1].t).forEach(([s,o]) => md.push(`| ${s} | ${o.n} | ${tierLabel(o.t)} |`));
+  md.push("");
+
+  md.push(`## 17. Verification Status`);
+  md.push(`- Corroborated (≥2 Tier 1–3 sources on same narrative): ${C.narratives.filter(n=>n.articles.filter(a=>a.tier<=3).length>=2).length} narrative(s).`);
+  md.push(`- Uncorroborated / caution: ${A.filter(a=>a.tier>=6).length} item(s) from low-reliability channels — treat as UNVERIFIED.`);
+  md.push(`- Machine-generated analysis: all ratings are heuristic and require analyst review before dissemination.\n`);
+
+  md.push(`## 18. Daily Intelligence Brief`);
+  md.push(`**BLUF:** ${C.alerts[0] ? C.alerts[0].title : C.timeline[0]?.title || "No items."} Overall condition ${overall.toUpperCase()}; ${C.alerts.length} priority alert(s) require attention. Key watch areas: ${C.hotspots.slice(0,3).map(h=>h[0]).join(", ") || "n/a"}.\n`);
+
+  md.push(`## 19. Executive Dashboard Summary`);
+  md.push(`- Items: ${A.length} · Sources: ${Object.keys(srcMap).length} · Entities: ${Object.values(C.entAgg).reduce((n,o)=>n+Object.keys(o).length,0)} · Alerts: ${C.alerts.length}`);
+  md.push(`- Risk levels — ${Object.entries(C.matrix).map(([c,m])=>`${c}: ${m.level}`).join(" · ")}`);
+  md.push(`- Sentiment — ${Object.entries(C.sent).map(([k,v])=>`${k} ${v}`).join(" · ")}\n`);
+
+  md.push(`## 20. Suggested Next Searches`);
+  const sugg = [...new Set([
+    ...C.keywords.slice(0,3).map(k=>`${P.keywords} ${k[0]}`),
+    ...Object.keys(C.entAgg.Organizations).slice(0,2).map(o=>`"${o}" ${P.keywords}`),
+    `${P.keywords} site-specific verification`,
+  ])].slice(0,6);
+  sugg.forEach(s => md.push(`- ${s}`));
+  md.push(`\n---\n*SENTINEL OSINT · heuristic client-side analysis · verify before use.*`);
+
+  APP.reportMd = md.join(line);
+  APP.reportJson = JSON.stringify({
+    meta: { generated: now.toISOString(), mode: APP.mode, params: P, overallThreat: overall },
+    stats: { items: A.length, sources: Object.keys(srcMap).length, alerts: C.alerts.length },
+    riskMatrix: C.matrix, sentiment: C.sent,
+    entities: C.entAgg, keywords: C.keywords, relationships: C.relationships,
+    narratives: C.narratives.map(n => ({ theme: n.theme, items: n.articles.length, label: n.label })),
+    hotspots: C.hotspots.map(([name, g]) => ({ name, ...g })),
+    articles: A.map(a => ({ title: a.title, source: a.source, tier: a.tier, link: a.link,
+      published: a.pubDate.toISOString(), category: a.category, risk: a.riskLevel,
+      sentiment: a.sentiment, entities: a.entities })),
+  }, null, 2);
+
+  $("reportPre").textContent = APP.reportMd;
+  switchTab("report");
+  toast("Intelligence report generated.");
+}
+
+async function copyText(text, label) {
+  if (!text) { toast("Generate a report first."); return; }
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand("copy"); ta.remove();
+  }
+  toast(`${label} copied to clipboard.`);
+}
+
+/* ------------------------------ 7. APP ------------------------------ */
+const APP = { articles: [], corpus: null, params: {}, mode: "sim", reportMd: "", reportJson: "" };
+
+function readParams() {
+  return {
+    keywords: $("inKeywords").value.trim() || "world news",
+    theme: $("inThemes").value,
+    country: $("inCountry").value,
+    lang: $("inLang").value,
+    exclude: $("inExclude").value.split(",").map(s=>s.trim().toLowerCase()).filter(Boolean),
+    range: $("inRange").value,
+  };
+}
+
+function applyFilters(articles, P) {
+  let out = articles;
+  if (P.exclude.length) out = out.filter(a => !P.exclude.some(x => (a.title+" "+a.desc).toLowerCase().includes(x)));
+  if (P.range !== "0") out = out.filter(a => (Date.now() - a.pubDate) / 3600e3 <= Number(P.range));
+  if (P.theme !== "all") {
+    const key = { cyber:"Cyber", political:"Political", security:"Security", economic:"Economic" }[P.theme];
+    // Priority theme: keep everything but surface theme matches first
+    out = [...out].sort((a,b) => (b.risks[key].hits - a.risks[key].hits));
+  }
+  return out;
+}
+
+function ingest(raw, mode) {
+  APP.mode = mode;
+  APP.params = readParams();
+  const analyzed = raw.map(analyzeArticle);
+  APP.articles = applyFilters(analyzed, APP.params);
+  if (!APP.articles.length) APP.articles = analyzed; // never leave the board empty after filters
+  APP.corpus = analyzeCorpus(APP.articles);
+  const badge = $("dataModeBadge");
+  badge.textContent = mode === "live" ? "MODE: LIVE RSS" : "MODE: SIMULATION";
+  badge.className = "badge " + (mode === "live" ? "b-low" : "b-medium") + " hidden sm:inline-block";
+  renderAll();
+}
+
+async function runCollection() {
+  const btn = $("btnCollect");
+  const P = readParams();
+  btn.disabled = true;
+  btn.innerHTML = `<i data-lucide="loader-2" class="animate-spin" style="width:14px;height:14px"></i> COLLECTING…`;
+  renderIcons();
+  const live = await collectLive(P.keywords, P.lang, P.country);
+  btn.disabled = false;
+  btn.innerHTML = `<i data-lucide="satellite-dish" style="width:14px;height:14px"></i> INITIATE COLLECTION`;
+  if (live && live.length) { ingest(live, "live"); toast(`Live collection complete — ${live.length} items.`); }
+  else { ingest(simulationArticles(), "sim"); toast("Network blocked — simulation dataset loaded."); }
+  renderIcons();
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".tab-pane").forEach(p => p.classList.add("hidden"));
+  $("tab-" + name).classList.remove("hidden");
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+}
+
+let toastTimer;
+function toast(msg) {
+  $("toastMsg").textContent = msg;
+  const t = $("toast");
+  t.style.opacity = 1; t.style.transform = "translateY(0)";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.style.opacity = 0; t.style.transform = "translateY(8px)"; }, 2400);
+}
+
+// ---- Boot ----
+document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+$("btnCollect").addEventListener("click", runCollection);
+$("btnSim").addEventListener("click", () => { ingest(simulationArticles(), "sim"); toast("Simulation dataset loaded."); });
+$("btnGenReport").addEventListener("click", generateReport);
+$("btnGenReport2").addEventListener("click", generateReport);
+$("btnCopyMd").addEventListener("click", () => copyText(APP.reportMd, "Markdown report"));
+$("btnCopyJson").addEventListener("click", () => copyText(APP.reportJson, "JSON data"));
+
+setInterval(() => { $("utcClock").textContent = new Date().toISOString().replace("T"," ").slice(0,19) + " UTC"; }, 1000);
+
+// Immediately interactive out of the box: load simulation on first paint.
+ingest(simulationArticles(), "sim");
+renderIcons();
+</script>
+</body>
+</html>
